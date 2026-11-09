@@ -24,6 +24,9 @@ python scripts/rcon.py "<服务器命令>"     # 直连执行，不回显密码
   except (RconError, OSError):
       pass  # 连接关闭是 stop 的正常结果
   ```
+  发送时连接未立即断开也不代表 stop 没生效。**退出判据是端口全关**：轮询该服的 RCON
+  端口与游戏端口直到两者都拒绝连接（空存档数秒、大存档更久）才算优雅退出完成，
+  不要在 stop 返回后立刻宣告已停。挂了守护重启的服务器 stop 后可能被拉起，需另行确认。
 - **OP 生命周期**：需要 OP 的召唤/命令，临时 `op <player>` → 执行 → finally 立即 `deop`。验证玩家权限类行为时全程保持普通玩家身份。
 - RCON 传带命名空间 id 的命令时，注意某些传输/解析路径对冒号、尾随字符敏感；选择器仍用完整 id（`minecraft:zombie`），这与客户端 RPC target 用裸 id（`zombie`）不同。
 
