@@ -3,8 +3,8 @@
 本目录是 mc-client-rpc 的**测试/验证脚本集合**，全部用于在真实 Minecraft 客户端上跑端到端验证。
 它们不是工具本身的运行时依赖——`mc-client-rpc` 的 RPC 服务与被测 mod 无关，脚本只是驱动它的客户端。
 
-**没有写死的私有主机**：所有服务端地址、RCON 密码都走环境变量，默认值一律回环（`127.0.0.1`）。
-唯一需要额外准备的是 **`MCRPC_SCRIPTS` 之外的被测工程路径**和 **RCON 密码**，见下。
+**没有写死的私有主机**：所有服务端地址、RCON 密码都走环境变量，默认值一律回环（`127.0.0.1`）或无默认值。
+外部依赖只有两处：**被测工程路径**（`MCRPC_CLIENT_PROJECT`，必填）和 **RCON 密码**（`RCON_PASSWORD`，缺了还有"经 ssh 读服务器配置"的兜底），见下。
 
 ---
 
@@ -41,7 +41,7 @@ python scripts/verify_world_lifecycle.py
 | 脚本 | 用途 | 需要环境变量 | 需要外部工程 |
 |---|---|---|---|
 | `real_device_test.py` | 分三阶段驱动真实客户端并核对返回。`stage 1`：进世界前（`methods.list` / `client.status` / `connect` 必传校验）；`stage 2`：发起连接并等待进入世界（可传 `<host> <port>`，默认 `127.0.0.1:25565`）；`stage 3`：进世界后结构化查询（`player.pos` / `player.state` / `world.entities` 的字段完整性）。每步打印原始 JSON，失败即非零退出。 | 无（客户端 RPC 固定连 `127.0.0.1:25586`） | ❌ |
-| `real_device_extra.py` | 第一轮未覆盖的路径补测，按 `<stage>` 执行：`attack`（近身召唤僵尸→真实命中→清理）、`command`（op→give→RCON clear 验证入包）、`chat`（发带标记聊天→查服务器日志）、`look`（设视角→RCON 读 Rotation）、`jump`（按键→采样 y）、`toward`（6 格外召唤→moveToward）、`net`（1MB 行上限/16 连接上限）、`respawn`（kill→死屏→respawn）。 | `RCON_PASSWORD`（**必填**，攻击/命令类 stage）<br>`MCRPC_SERVER_HOST` / `MCRPC_SERVER_RCON_PORT`<br>`MCRPC_SSH_TARGET`（`chat` stage 查日志需要）<br>`MCRPC_SERVER_LOG` | ❌ |
+| `real_device_extra.py` | 第一轮未覆盖的路径补测，按 `<stage>` 执行：`attack`（近身召唤僵尸→真实命中→清理）、`command`（op→give→RCON clear 验证入包）、`chat`（发带标记聊天→查服务器日志）、`look`（设视角→RCON 读 Rotation）、`jump`（按键→采样 y）、`toward`（6 格外召唤→moveToward）、`net`（1MB 行上限/16 连接上限）、`respawn`（kill→死屏→respawn）。 | **`RCON_PASSWORD`（所有 stage 必填）**<br>`MCRPC_SERVER_HOST` / `MCRPC_SERVER_RCON_PORT`<br>`MCRPC_SSH_TARGET`（`chat` 查日志需要）<br>`MCRPC_SERVER_LOG` | ❌ |
 | `combat_loop_test.py` | 战斗闭环回归：启动客户端（**写死 `:neoforge:runClient`，仅支持 NeoForge**）→ 跳过引导屏 → 连接 → 若死亡则 respawn → 确认非 OP → RCON 召唤僵尸 → `world.entities` 确认可见 → `moveToward` 进入触及范围 → `attack` 真实命中 → 验证反击。把手工路径固化成可重复跑的回归。 | `MCRPC_SERVER_HOST`<br>`RCON_PASSWORD`（经 `rcon.py`） | 本工程自身（自己起 `runClient`） |
 
 ### 组合测试（兼容性矩阵）
@@ -55,9 +55,9 @@ python scripts/verify_world_lifecycle.py
 
 | 脚本 | 用途 | 需要环境变量 | 需要外部工程 |
 |---|---|---|---|
-| `kill_mc_java.py` | 清理 mc-client-rpc 相关残留 `java.exe` 进程，**保留 Gradle daemon**（不会误杀构建守护）。 | 无 | ❌ |
-| `test_launch_and_connect.py` | `launch_and_connect.py` 的**纯逻辑确定性测试**：不起 MC，用内嵌假 RPC server 验证就绪判据与"进世界瞬间连接重置"容错。跑真机前的快速回归。 | 无 | ❌ |
-| `fill-neoforge-libs.sh` | NeoForge 安装器的库文件**串行下载**脚本。安装器的并发下载器在住宅宽带上常被 Maven 仓库拒连，改成 curl 一个一个下就稳。用法见脚本头部注释（4 步）。 | 无 | NeoForge 安装器 |
+| `kill_mc_java.py` | 清理残留 `java.exe` 进程。**注意：它不区分进程类型，会把所有 `java.exe` 一起 SIGTERM，Gradle daemon 也在内**（docstring 里写的"保留 Gradle daemon"与实现不符）。介意的话用前先确认 `tasklist` 里有哪些 java。 | 无 | ❌ |
+| `test_launch_and_connect.py` | `launch_and_connect.py` 的**纯逻辑确定性测试**：不起 MC，用内嵌假 RPC server 验证就绪判据与"进世界瞬间连接重置"容错。跑真机前的快速回归。**注意会占用 25586 端口，跑前请先退出真实测试客户端。** | 无 | ❌ |
+| `fill-neoforge-libs.sh` | NeoForge 安装器的库文件**串行下载**脚本。安装器的并发下载器在住宅宽带上常被 Maven 仓库拒连，改成 curl 一个一个下就稳。用法见脚本头部注释（5 步）。 | 无 | NeoForge 安装器 |
 
 ---
 
@@ -65,7 +65,7 @@ python scripts/verify_world_lifecycle.py
 
 ### 1. `launch_and_connect.py` — 必须指定被测工程
 
-这是**唯一没有合理默认值**的必填项。脚本刻意不内置任何具体项目路径：
+这是**脚本里唯一需要你主动提供、且没有兜底路径的必填项**（其它脚本缺 `RCON_PASSWORD` 会报错，但那有"经 ssh 读密码"的兜底）。脚本刻意不内置任何具体项目路径：
 
 ```bash
 export MCRPC_CLIENT_PROJECT="D:/Coding/projects/peace-and-love"
@@ -77,7 +77,11 @@ export MCRPC_CLIENT_PROJECT="D:/Coding/projects/peace-and-love"
 未设置被测客户端工程：请用环境变量 MCRPC_CLIENT_PROJECT 指向 ...
 ```
 
-设置后还需保证该目录下有 `gradlew`（Windows 为 `gradlew.bat`），否则报"找不到 gradlew"。
+设置后还需保证该目录下有 **`gradlew.bat`**——脚本硬编码查这个文件名（`os.path.join(PROJECT_DIR, "gradlew.bat")`），且启动时走 `cmd /c gradlew.bat`。**因此 `launch_and_connect.py` 只支持 Windows**，Linux/macOS 上会报"找不到 gradlew.bat"。该目录下没有 `gradlew.bat` 时报：
+
+```
+找不到 <PROJECT_DIR>\gradlew.bat，检查环境变量 MCRPC_CLIENT_PROJECT
+```
 
 其它可选项：
 
@@ -88,20 +92,27 @@ export MCRPC_SERVER_PORT=25565         # 测试服务器端口
 
 `--loader` 参数或 `MCRPC_LOADER` 选择 `neoforge`（默认）/ `fabric`。
 
-### 2. `real_device_extra.py` — `RCON_PASSWORD` 必填
+### 2. `real_device_extra.py` — `RCON_PASSWORD` 全部 stage 必填
 
-攻击、召唤、清理类 stage 都要往服务端发指令：
+**注意：不是只有攻击/命令类 stage 需要，所有 stage 都要**。`main` 里是 `with rcon() as rc:` 包住整个调用，进入任何 stage 之前就先建 RCON 连接：
+
+```python
+with rcon() as rc:
+    STAGES[sys.argv[1]](rc)
+```
+
+所以攻击、召唤、清理、查日志、设视角、跳跃、`net`、`respawn` 全部依赖它：
 
 ```bash
 export RCON_PASSWORD="your-rcon-password"
 ```
 
-缺了会直接 `exit` 并提示 `缺少环境变量 RCON_PASSWORD`。
+缺了会直接退出并提示 `缺少环境变量 RCON_PASSWORD`。
 
 `chat` stage 还要能 ssh 到服务器查日志：
 
 ```bash
-export MCRPC_SSH_TARGET="user@host"                          # ssh 目标（留空则该 stage 跳过日志校验）
+export MCRPC_SSH_TARGET="user@host"                          # ssh 目标
 export MCRPC_SERVER_LOG="~/minecraft/logs/latest.log"        # 服务器日志路径
 ```
 
@@ -146,9 +157,11 @@ PROXY = urllib.request.ProxyHandler(
 
 **这是本目录唯一可以按需改代码而非设环境变量的地方。**
 
-### 5. `verify_world_lifecycle.py` — 只跑本工程，加载器靠命令行参数
+### 5. `verify_world_lifecycle.py` — 只跑本工程，加载器靠命令行参数，仅 Windows
 
 它启动的是 `:neoforge:runClient` / `:fabric:runClient`（本工程自己的子工程 classpath，不含任何被测 mod 的类）。所以不需要 `MCRPC_CLIENT_PROJECT`，但要保证本工程 Gradle 子工程可用、`25586` 端口空闲。
+
+**平台限制：只支持 Windows**——启动时硬编码走 `cmd /c gradlew.bat`（`verify_world_lifecycle.py:246`），Linux/macOS 上跑不起来。
 
 **注意：它只认命令行 `--loader`，不读任何环境变量**（`_parse_loader()` 直接扫 `sys.argv`）：
 
@@ -156,9 +169,11 @@ PROXY = urllib.request.ProxyHandler(
 python scripts/verify_world_lifecycle.py --loader fabric   # 或 --loader=neoforge（默认）
 ```
 
-### 6. `combat_loop_test.py` — 写死 NeoForge
+### 6. `combat_loop_test.py` — 写死 NeoForge（但跨平台）
 
 它内部固定执行 `:neoforge:runClient`，**没有加载器开关**。跑 Fabric 版本请改用 `verify_world_lifecycle.py --loader fabric` 或 `launch_and_connect.py --loader fabric`。
+
+与另外两个脚本不同，它**有平台感知**：`("gradlew.bat" if os.name == "nt" else "gradlew")`，Linux 下能找到 `gradlew`。
 
 ### 7. `fill-neoforge-libs.sh` — 两个位置参数
 
