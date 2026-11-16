@@ -55,7 +55,8 @@ python scripts/verify_world_lifecycle.py
 
 | 脚本 | 用途 | 需要环境变量 | 需要外部工程 |
 |---|---|---|---|
-| `kill_mc_java.py` | 清理残留 `java.exe` 进程。**注意：它不区分进程类型，会把所有 `java.exe` 一起 SIGTERM，Gradle daemon 也在内**（docstring 里写的"保留 Gradle daemon"与实现不符）。介意的话用前先确认 `tasklist` 里有哪些 java。 | 无 | ❌ |
+| `kill_mc_java.py` | 清理残留的 MC 客户端 `java.exe` 进程，**默认保留 Gradle daemon**。按进程**命令行**判定：命中 Gradle daemon 类名 → 跳过；命中 MC 客户端特征（原版 `net.minecraft.client.main.Main`、NeoForge devlaunch、Fabric `KnotClient`、`--quickPlayMultiplayer` 等）→ 杀掉；两者都不命中 → 跳过不误杀。支持 `--dry-run`（只列不动手）与 `--all`（退回旧的"全杀"行为，慎用）。 | 无 | ❌ |
+| `test_kill_mc_java.py` | `kill_mc_java.classify()` 的**确定性测试**：10 个真实命令行样本（daemon / NeoForge / 原版 / Fabric / 双侧命中 / 无关 java / 空命令行），不起进程、不碰系统。改判定规则后先跑它。 | 无 | ❌ |
 | `test_launch_and_connect.py` | `launch_and_connect.py` 的**纯逻辑确定性测试**：不起 MC，用内嵌假 RPC server 验证就绪判据与"进世界瞬间连接重置"容错。跑真机前的快速回归。**注意会占用 25586 端口，跑前请先退出真实测试客户端。** | 无 | ❌ |
 | `fill-neoforge-libs.sh` | NeoForge 安装器的库文件**串行下载**脚本。安装器的并发下载器在住宅宽带上常被 Maven 仓库拒连，改成 curl 一个一个下就稳。用法见脚本头部注释（5 步）。 | 无 | NeoForge 安装器 |
 
@@ -185,6 +186,36 @@ bash scripts/fill-neoforge-libs.sh <url-file> [work-dir]
 - `work-dir`：MC 服务端目录（默认当前目录）
 
 完整流程见脚本头部注释：先跑一次安装器并 `tee` 出日志 → `grep -oE 'https://[^ ]+\.jar' inst.log | sort -u > /tmp/urls.txt` → 跑本脚本 → 检查非 `.jar` 的失败项 → 重跑安装器。
+
+---
+
+### 8. `kill_mc_java.py` — 按命令行判定，默认不碰 Gradle daemon
+
+清理残留 MC 客户端时**只杀真正的 MC 客户端**，不会误伤构建守护：
+
+```bash
+python scripts/kill_mc_java.py --dry-run   # 先看会杀谁、跳过谁
+python scripts/kill_mc_java.py             # 实际清理
+python scripts/kill_mc_java.py --all       # 旧的全杀行为（含 Gradle daemon），慎用
+```
+
+判定依据是进程命令行（`tasklist` 只给进程名，看不到命令行，这正是以前会误杀 daemon 的原因）：
+
+| 命令行命中 | 处理 |
+|---|---|
+| Gradle daemon 类名（`org.gradle.launcher.daemon...`） | 跳过 |
+| MC 客户端特征（`net.minecraft.client.main.Main` / NeoForge devlaunch / Fabric `KnotClient` / `--quickPlayMultiplayer`） | 杀掉 |
+| 都不命中，或读不到命令行（权限不足） | 跳过并报告，不盲杀 |
+
+**Gradle daemon 判定优先**：万一一条命令行同时带两侧特征，以 daemon 为准，宁可漏杀也不误杀构建守护。
+
+进程枚举走两条通道：先 `wmic`，不可用则回退 PowerShell CIM（新版 Windows 已移除 wmic，实测本机走的正是回退通道）。
+
+改判定规则后先跑确定性测试：
+
+```bash
+python scripts/test_kill_mc_java.py    # 10 个命令行样本，退出码 0 全绿
+```
 
 ---
 
