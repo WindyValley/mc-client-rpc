@@ -3,8 +3,10 @@ architectury {
 }
 
 dependencies {
-    modImplementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
-    modApi "dev.architectury:architectury:${rootProject.architectury_api_version}"
+    // 26.x unobfuscated：无 modImplementation/modApi（那是为 remap 到 intermediary
+    // 而存在的配置），直接用普通 implementation/api。
+    implementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
+    api "dev.architectury:architectury:${rootProject.architectury_api_version}"
 
     // 纯逻辑单测（RPC 协议解析、指令分发等不依赖 MC runtime 的部分）
     testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"

@@ -14,5 +14,6 @@ public final class McClientRpcFabric implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         McClientRpc.initClient();
+        FabricFrameTick.register();
     }
 }

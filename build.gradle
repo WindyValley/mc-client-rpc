@@ -1,6 +1,10 @@
 plugins {
-    id "architectury-plugin" version "3.4-SNAPSHOT"
-    id "dev.architectury.loom" version "1.7-SNAPSHOT" apply false
+    id "architectury-plugin" version "3.5-SNAPSHOT"
+    // 26.x 的 Minecraft 是 unobfuscated（jar 内已是真类名，manifest 无 client_mappings，
+    // Fabric intermediary 退化成 0.0.0 空壳），必须用 loom-no-remap 变体。
+    // 该插件会连锁 apply dev.architectury.loom；两者同时显式声明会抛
+    // "must be applied before dev.architectury.loom"。
+    id "dev.architectury.loom-no-remap" version "1.17.493" apply false
 }
 
 architectury {
@@ -8,7 +12,7 @@ architectury {
 }
 
 subprojects {
-    apply plugin: "dev.architectury.loom"
+    apply plugin: "dev.architectury.loom-no-remap"
 
     loom {
         silentMojangMappingsLicense()
@@ -16,7 +20,7 @@ subprojects {
 
     dependencies {
         minecraft "com.mojang:minecraft:${project.minecraft_version}"
-        mappings loom.officialMojangMappings()
+        // 26.x 无需 mappings：没有 client_mappings 可拉，也不需要重映射命名空间。
     }
 }
 
@@ -25,9 +29,13 @@ allprojects {
     apply plugin: "architectury-plugin"
     apply plugin: "maven-publish"
 
-    archivesBaseName = project.archives_name
+    // Gradle 9 已删除 Project.archivesBaseName（不是弃用），改用任务级 archiveBaseName。
     version = project.mod_version
     group = project.maven_group
+
+    tasks.withType(AbstractArchiveTask).configureEach {
+        archiveBaseName.set(project.archives_name)
+    }
 
     repositories {
         maven { url = "https://maven.architectury.dev/" }
@@ -38,12 +46,12 @@ allprojects {
 
     tasks.withType(JavaCompile).configureEach {
         options.encoding = "UTF-8"
-        options.release = 21
+        options.release = 25
     }
 
     java {
         withSourcesJar()
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_25
+        targetCompatibility = JavaVersion.VERSION_25
     }
 }

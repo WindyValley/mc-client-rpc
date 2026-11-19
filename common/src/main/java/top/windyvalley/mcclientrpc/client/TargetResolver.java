@@ -2,7 +2,7 @@ package top.windyvalley.mcclientrpc.client;
 
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import top.windyvalley.mcclientrpc.protocol.RpcErrorCodes;
@@ -21,8 +21,8 @@ import top.windyvalley.mcclientrpc.protocol.RpcException;
  */
 public final class TargetResolver {
 
-    /** 把类型引用规范化为 ResourceLocation；非法引用抛 INVALID_PARAMS。 */
-    public ResourceLocation normalizeType(String typeRef) {
+    /** 把类型引用规范化为 Identifier；非法引用抛 INVALID_PARAMS。 */
+    public Identifier normalizeType(String typeRef) {
         if (typeRef == null || typeRef.isBlank()) {
             throw new RpcException(RpcErrorCodes.INVALID_PARAMS, "目标类型不能为空");
         }
@@ -30,7 +30,14 @@ public final class TargetResolver {
         if (!s.contains(":")) {
             s = "minecraft:" + s;
         }
-        ResourceLocation rl = ResourceLocation.tryParse(s);
+        // 26.3 的 Identifier 没有 tryParse（只有 parse，失败即抛 IllegalArgumentException），
+        // 这里自己包一层还原原来「非法返回 null」的语义。
+        Identifier rl;
+        try {
+            rl = Identifier.parse(s);
+        } catch (RuntimeException e) {
+            rl = null;
+        }
         if (rl == null || !BuiltInRegistries.ENTITY_TYPE.containsKey(rl)) {
             throw new RpcException(RpcErrorCodes.INVALID_PARAMS,
                     "无法识别的实体类型: " + typeRef);
@@ -40,7 +47,7 @@ public final class TargetResolver {
 
     /** 半径内指定类型的实体中，取距离玩家最近的一个；无匹配返回 null。 */
     public Entity nearestByType(LocalPlayer p, String typeRef, double radius) {
-        ResourceLocation wanted = normalizeType(typeRef);
+        Identifier wanted = normalizeType(typeRef);
         Entity best = null;
         double bestDist = Double.MAX_VALUE;
         for (Entity e : p.level().getEntities(p, p.getBoundingBox().inflate(radius),

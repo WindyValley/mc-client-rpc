@@ -1,7 +1,7 @@
 package top.windyvalley.mcclientrpc.client;
 
 import com.google.gson.JsonObject;
-import net.minecraft.FileUtil;
+import net.minecraft.util.FileUtil;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
@@ -15,7 +15,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
@@ -76,7 +76,17 @@ public final class ClientPlayerController {
 
     private final ConcurrentLinkedQueue<ClientTask> queue = new ConcurrentLinkedQueue<>();
 
-    private final Minecraft mc = Minecraft.getInstance();
+    /**
+     * Minecraft 实例 —— **必须延迟取，不能在字段初始化时取**。
+     *
+     * <p>本对象在 mod 构造期（{@code modloading-worker} 线程）就被创建，那时
+     * {@code Minecraft.getInstance()} 还是 null；早期写
+     * {@code private final Minecraft mc = Minecraft.getInstance()} 会永久锁死一个 null，
+     * 之后所有 {@code mc().xxx} 都抛 NPE。
+     */
+    private Minecraft mc() {
+        return Minecraft.getInstance();
+    }
 
     private final TargetResolver targetResolver = new TargetResolver();
 
@@ -128,7 +138,7 @@ public final class ClientPlayerController {
 
     /**
      * 延迟开屏判定：右键交互已真实发包，等若干 tick 让服务端回
-     * ClientboundOpenScreenPacket 后再读 {@code mc.screen}，判定交易 GUI
+     * ClientboundOpenScreenPacket 后再读 {@code mc().gui.screen()}，判定交易 GUI
      * 是否真的打开。同攻击命中判定，屏幕状态也是服务端权威、跨 tick 才同步。
      */
     private record PendingInteraction(Entity target, String clientResult,
@@ -147,6 +157,14 @@ public final class ClientPlayerController {
 
     /** 无返回任务队列：只需要在 render thread 执行副作用（如取消），不产生结果。 */
     private final ConcurrentLinkedQueue<Runnable> clientRunnables = new ConcurrentLinkedQueue<>();
+
+    /**
+     * 排队中的任务数（诊断用）。用于判断「任务有没有被投进队列」与
+     * 「投进去了但没人消费」这两种完全不同的故障。
+     */
+    public int pendingTaskCount() {
+        return queue.size();
+    }
 
     /**
      * 提交一个任务到 render thread 执行，阻塞等待结果。
@@ -184,6 +202,13 @@ public final class ClientPlayerController {
      * <p>由平台层 ClientTickEvent 每帧调用。
      */
     public void tick() {
+        // 26.x 的 RenderFrameEvent 会在 Minecraft 构造函数内就开始派发（加载屏），
+        // 此时 Minecraft.getInstance() 尚未赋值（instance = this 在 ctor 第 436 行，
+        // 而 ctor 第 760 行就已渲染首帧并派发事件）。没有这道保护会直接 NPE 崩溃。
+        if (mc() == null) {
+            return;
+        }
+
         // 0. 消费无返回任务（取消等副作用）
         Runnable r;
         while ((r = clientRunnables.poll()) != null) {
@@ -209,7 +234,7 @@ public final class ClientPlayerController {
         //    不在正常移动链路上，下一帧被输入/摩擦清掉)。故与 player.move 一致，
         //    驱动按键映射，由下一帧原版 tick 自然移动并发包；aimAt 负责转向。
         Entity target = moveTarget;
-        LocalPlayer p = mc.player;
+        LocalPlayer p = mc().player;
         if (target != null && p != null) {
             if (!target.isAlive() || p.distanceTo(target) <= p.entityInteractionRange() - 0.5) {
                 // 到达或目标消失：停止（清目标 + 释放键，复用 stopMove）
@@ -218,7 +243,7 @@ public final class ClientPlayerController {
                 // aimAt 已把视角对准目标，按键映射相对玩家朝向：
                 // 只按 W(keyUp)即沿视线直线走向目标，等价 player.move forward=1（已实测）。
                 aimAt(p, target);
-                var o = mc.options;
+                var o = mc().options;
                 o.keyUp.setDown(true);
                 o.keyDown.setDown(false);
                 o.keyLeft.setDown(false);
@@ -295,7 +320,7 @@ public final class ClientPlayerController {
                     continue;
                 }
                 if (pi.ticksLeft() <= 1) {
-                    var screen = mc.screen;
+                    var screen = mc().gui.screen();
                     boolean merchantOpen = screen instanceof net.minecraft.client.gui.screens.inventory.MerchantScreen;
                     int offerCount = -1;
                     if (merchantOpen) {
@@ -593,10 +618,10 @@ public final class ClientPlayerController {
      * 让外部脚本直接读字段判断「现在能不能发 player.* 指令」，无需解析句子。
      */
     private java.util.Map<String, Object> clientStatus() {
-        String screen = mc.screen == null ? null : mc.screen.getClass().getSimpleName();
-        boolean inWorld = mc.player != null && mc.level != null;
-        boolean connected = mc.getConnection() != null && mc.getConnection().getConnection().isConnected();
-        String server = connected && mc.getCurrentServer() != null ? mc.getCurrentServer().ip : null;
+        String screen = mc().gui.screen() == null ? null : mc().gui.screen().getClass().getSimpleName();
+        boolean inWorld = mc().player != null && mc().level != null;
+        boolean connected = mc().getConnection() != null && mc().getConnection().getConnection().isConnected();
+        String server = connected && mc().getCurrentServer() != null ? mc().getCurrentServer().ip : null;
         java.util.Map<String, Object> m = new LinkedHashMap<>();
         m.put("screen", screen);
         m.put("inWorld", inWorld);
@@ -614,8 +639,8 @@ public final class ClientPlayerController {
      * 引导/确认界面一次性关掉。connect 前会自动调用它。
      */
     private String toTitle() {
-        String before = mc.screen == null ? "无" : mc.screen.getClass().getSimpleName();
-        mc.setScreen(new TitleScreen());
+        String before = mc().gui.screen() == null ? "无" : mc().gui.screen().getClass().getSimpleName();
+        mc().setScreenAndShow(new TitleScreen());
         return "已从 " + before + " 切到 TitleScreen";
     }
 
@@ -629,19 +654,19 @@ public final class ClientPlayerController {
      * <p>连接前先强制回主菜单，避免被无障碍引导等界面挡住。
      */
     private String connect(String host, int port) {
-        if (mc.player != null) {
-            return "已在世界中（" + (mc.getCurrentServer() != null ? mc.getCurrentServer().ip : "?")
+        if (mc().player != null) {
+            return "已在世界中（" + (mc().getCurrentServer() != null ? mc().getCurrentServer().ip : "?")
                     + "），先 client.disconnect 再连";
         }
         // 先确保在主菜单：无障碍引导屏(AccessibilityOnboardingScreen)等会挡住连接流程
-        mc.setScreen(new TitleScreen());
+        mc().setScreenAndShow(new TitleScreen());
 
         String address = host + ":" + port;
         ServerAddress serverAddress = ServerAddress.parseString(address);
         // ServerData: name/ip/type。type 用 OTHER，不存进服务器列表。
         ServerData serverData = new ServerData("mcrpc-" + host, address, ServerData.Type.OTHER);
         // parent 用 TitleScreen：连接界面叠加其上，断开时自然回到主菜单。
-        ConnectScreen.startConnecting(new TitleScreen(), mc, serverAddress, serverData, false, null);
+        ConnectScreen.startConnecting(new TitleScreen(), mc(), serverAddress, serverData, false, null);
         return "已发起连接 " + address + "（异步，用 client.status 轮询进世界）";
     }
 
@@ -653,26 +678,26 @@ public final class ClientPlayerController {
      * 完成后由 future 链切回 render thread 完成 RPC future（参照 SelectWorldScreen）。
      */
     private void listWorlds(CompletableFuture<Object> rpc) {
-        if (mc.getLevelSource() == null) {
+        if (mc().getLevelSource() == null) {
             rpc.completeExceptionally(new RpcException(RpcErrorCodes.NOT_READY, "存档源尚未就绪"));
             return;
         }
         final LevelStorageSource.LevelCandidates candidates;
         try {
-            candidates = mc.getLevelSource().findLevelCandidates();
+            candidates = mc().getLevelSource().findLevelCandidates();
         } catch (LevelStorageException e) {
             rpc.completeExceptionally(new RpcException(RpcErrorCodes.INTERNAL_ERROR,
                     "读取存档列表失败: " + e.getMessage()));
             return;
         }
-        mc.getLevelSource().loadLevelSummaries(candidates).whenComplete((summaries, err) -> {
+        mc().getLevelSource().loadLevelSummaries(candidates).whenComplete((summaries, err) -> {
             if (err != null) {
                 rpc.completeExceptionally(new RpcException(RpcErrorCodes.INTERNAL_ERROR,
                         "读取存档摘要失败: " + (err.getCause() != null ? err.getCause().getMessage() : err.getMessage())));
                 return;
             }
             // 切回 render thread 组装结果（虽只读本对象，保持线程纪律）
-            mc.execute(() -> {
+            mc().execute(() -> {
                 List<Object> worlds = new ArrayList<>();
                 for (LevelSummary s : summaries) {
                     LinkedHashMap<String, Object> w = new LinkedHashMap<>();
@@ -711,7 +736,7 @@ public final class ClientPlayerController {
                                boolean hardcore, String difficultyText,
                                Boolean allowCheats, boolean structures,
                                boolean bonusChest, String presetText) {
-        if (mc.player != null) {
+        if (mc().player != null) {
             throw new RpcException(RpcErrorCodes.NOT_READY,
                     "已在世界中，先 client.disconnect 再创建");
         }
@@ -723,12 +748,12 @@ public final class ClientPlayerController {
         // 目录名与 CreateWorldScreen.findResultFolder 同源：重名自动加 (1)/(2)
         String folder;
         try {
-            folder = FileUtil.findAvailableName(mc.getLevelSource().getBaseDir(), name, "");
+            folder = FileUtil.findAvailableName(mc().getLevelSource().getBaseDir(), name, "");
         } catch (Exception e) {
             throw new RpcException(RpcErrorCodes.INTERNAL_ERROR,
                     "无法分配存档目录: " + e.getMessage());
         }
-        if (mc.getLevelSource().levelExists(folder)) {
+        if (mc().getLevelSource().levelExists(folder)) {
             throw new RpcException(RpcErrorCodes.INVALID_PARAMS,
                     "存档目录已存在: " + folder);
         }
@@ -751,20 +776,25 @@ public final class ClientPlayerController {
         boolean cheats = allowCheats != null ? allowCheats
                 : (gameType == GameType.CREATIVE); // 与 WorldCreationUiState 默认一致
 
+        // 26.3 的 LevelSettings 是 record：难度与 hardcore/locked 合并进 DifficultySettings，
+        // 且不再收 GameRules（改为 WorldDataConfiguration + FeatureFlagSet 决定）。
         LevelSettings settings = new LevelSettings(
-                name, gameType, hardcore, difficulty, cheats,
-                new GameRules(), WorldDataConfiguration.DEFAULT);
+                name, gameType,
+                new LevelSettings.DifficultySettings(difficulty, hardcore, false),
+                cheats, WorldDataConfiguration.DEFAULT);
 
         OptionalLong seedOpt = WorldOptions.parseSeed(seedText == null ? "" : seedText);
         long seed = seedOpt.orElse(WorldOptions.randomSeed());
         WorldOptions options = new WorldOptions(seed, structures, bonusChest);
 
-        java.util.function.Function<RegistryAccess, WorldDimensions> dimensionsFn;
+        // 26.3 的 createFreshLevel 要 Function<HolderLookup.Provider, WorldDimensions>；
+        // registryOrThrow 改名为 lookupOrThrow。
+        java.util.function.Function<net.minecraft.core.HolderLookup.Provider, WorldDimensions> dimensionsFn;
         String preset = presetText.trim().toLowerCase();
         switch (preset) {
             case "normal" -> dimensionsFn = WorldPresets::createNormalWorldDimensions;
-            case "flat" -> dimensionsFn = ra -> ra.registryOrThrow(Registries.WORLD_PRESET)
-                    .getHolderOrThrow(WorldPresets.FLAT).value().createWorldDimensions();
+            case "flat" -> dimensionsFn = ra -> ra.lookupOrThrow(Registries.WORLD_PRESET)
+                    .getOrThrow(WorldPresets.FLAT).value().createWorldDimensions();
             default -> throw new RpcException(RpcErrorCodes.INVALID_PARAMS,
                     "未知 preset: " + presetText + "（normal/flat）");
         }
@@ -772,7 +802,7 @@ public final class ClientPlayerController {
         McClientRpc.LOGGER.info("[RPC] 创建单机世界 folder={} name={} seed={} mode={} diff={} hardcore={} cheats={} preset={}",
                 folder, name, seed, gameType, difficulty, hardcore, cheats, preset);
         // parent 给 TitleScreen：加载失败时官方路径会 setScreen 回它
-        mc.createWorldOpenFlows().createFreshLevel(
+        mc().createWorldOpenFlows().createFreshLevel(
                 folder, settings, options, dimensionsFn, new TitleScreen());
         return "已创建并进入世界 " + name + "（目录 " + folder + "，种子 " + seed
                 + "）；用 client.status 轮询 inWorld=true";
@@ -790,7 +820,7 @@ public final class ClientPlayerController {
      * 直接报错回主菜单，避免把打不开的世界误判为成功。
      */
     private void startEnterWorld(String id, boolean backup, CompletableFuture<Object> rpc) {
-        if (mc.player != null) {
+        if (mc().player != null) {
             rpc.completeExceptionally(new RpcException(RpcErrorCodes.NOT_READY,
                     "已在世界中，先 client.disconnect 再进入"));
             return;
@@ -801,15 +831,15 @@ public final class ClientPlayerController {
             return;
         }
         String levelId = id.trim();
-        if (!mc.getLevelSource().levelExists(levelId)) {
+        if (!mc().getLevelSource().levelExists(levelId)) {
             rpc.completeExceptionally(new RpcException(RpcErrorCodes.TARGET_NOT_FOUND,
                     "存档不存在: " + levelId, java.util.Map.of("id", levelId)));
             return;
         }
         enterSession = new EnterSession(levelId, backup, rpc,
                 System.currentTimeMillis() + ENTER_TIMEOUT_MS, false);
-        mc.setScreen(new TitleScreen());
-        mc.createWorldOpenFlows().openWorld(levelId, () -> mc.setScreen(new TitleScreen()));
+        mc().setScreenAndShow(new TitleScreen());
+        mc().createWorldOpenFlows().openWorld(levelId, () -> mc().setScreenAndShow(new TitleScreen()));
     }
 
     /** tick 驱动：每帧检查 enter 会话的屏幕状态机（只在 render thread 调）。 */
@@ -821,7 +851,7 @@ public final class ClientPlayerController {
         }
         if (System.currentTimeMillis() > es.deadlineMs()) {
             enterSession = null;
-            String scr = mc.screen == null ? "null" : mc.screen.getClass().getSimpleName();
+            String scr = mc().gui.screen() == null ? "null" : mc().gui.screen().getClass().getSimpleName();
             f.completeExceptionally(new RpcException(RpcErrorCodes.TIMEOUT,
                     ENTER_TIMEOUT_MS / 1000 + "s 内未进入存档 " + es.levelId()
                             + "（停在 " + scr + "）",
@@ -829,9 +859,9 @@ public final class ClientPlayerController {
             return;
         }
 
-        var screen = mc.screen;
+        var screen = mc().gui.screen();
         // 成功：玩家与关卡就绪且无拦截界面
-        if (mc.player != null && mc.level != null && screen == null) {
+        if (mc().player != null && mc().level != null && screen == null) {
             enterSession = null;
             f.complete("已进入存档 " + es.levelId()
                     + (es.backup() ? "（如遇备份确认已自动备份并加入）" : "（跳过备份）"));
@@ -864,7 +894,19 @@ public final class ClientPlayerController {
             McClientRpc.LOGGER.info("[RPC] 存档 {} 停在备份确认屏，自动点「{}」(key={})",
                     es.levelId(), es.backup() ? "备份并加入" : "跳过备份", wantKey);
             if (target != null) {
-                target.onPress(); // 备份分支内部同步压缩存档后继续官方加载链
+                // 26.3：onPress 需要 InputWithModifiers，但其实现只是把 this 转交
+                // Button$OnPress.onPress(Button)，完全忽略传入的按键信息——传空实现即可。
+                target.onPress(new net.minecraft.client.input.InputWithModifiers() {
+                    @Override
+                    public int input() {
+                        return 0;
+                    }
+
+                    @Override
+                    public int modifiers() {
+                        return 0;
+                    }
+                }); // 备份分支内部同步压缩存档后继续官方加载链
             } else {
                 enterSession = null;
                 f.completeExceptionally(new RpcException(RpcErrorCodes.INTERNAL_ERROR,
@@ -881,7 +923,7 @@ public final class ClientPlayerController {
                 || screen instanceof net.minecraft.client.gui.screens.NoticeWithLinkScreen) {
             enterSession = null;
             String name = screen.getClass().getSimpleName();
-            mc.setScreen(new TitleScreen());
+            mc().setScreenAndShow(new TitleScreen());
             f.completeExceptionally(new RpcException(RpcErrorCodes.NOT_READY,
                     "进入存档 " + es.levelId() + " 被 " + name
                             + " 拦截（版本不兼容/数据包失败/链接目录），未自动确认",
@@ -907,29 +949,37 @@ public final class ClientPlayerController {
      * 断开连接、回主菜单 —— 测试间重置。
      */
     private String disconnect() {
-        if (mc.level == null) {
+        if (mc().level == null) {
             return "本就不在世界中";
         }
-        boolean wasMultiplayer = mc.getConnection() != null;
-        if (mc.level != null) {
-            mc.level.disconnect();
-        }
-        if (wasMultiplayer) {
-            mc.disconnect(new TitleScreen(), false);
-        } else {
-            mc.disconnect(new TitleScreen(), false);
-        }
+        boolean wasMultiplayer = mc().getConnection() != null;
+        // 26.3：ClientLevel.disconnect 必须传退出消息（无无参重载）。
+        mc().level.disconnect(net.minecraft.client.multiplayer.ClientLevel.DEFAULT_QUIT_MESSAGE);
+        mc().disconnect(new TitleScreen(), false);
         return "已断开，回主菜单";
     }
 
     /**
      * 退出整个客户端进程（标题屏「退出」按钮的效果）。
      *
-     * <p><b>不能</b>用 {@link #submitOnClientThread}：{@code Minecraft.destroy()}
-     * 末尾会 {@code System.exit(0)}，在 render thread 同步执行时，RPC 应答还没
-     * 写回 socket 进程就没了，调用方只会收到连接断开。因此立即返回应答，另起
-     * daemon 线程延迟 {@value #QUIT_DELAY_MS}ms（留出响应发送时间），再用
-     * {@code mc.execute} 切回 render thread 调 destroy（MC 状态只能在主线程动）。
+     * <p><b>26.x 行为已变，不能再用 {@code Minecraft.destroy()}</b>——该方法在 26.3 已删除。
+     * 26.x 的退出链是 {@code stop()}（仅置 {@code running=false}）→ {@code run()} 返回 →
+     * {@code Main} 调 {@code exitWorldAndClose()} → {@code ClientShutdownWatchdog}
+     * （<b>daemon</b> 线程，sleep 15s 后才 {@code System.exit(-8)}）。
+     *
+     * <p><b>实测（26.3.0.113 + Fabric loader 0.20.1，双端）</b>：只走原版链路时，游戏内点
+     * 「退出游戏」后进程<b>不会自行终止</b>，卡在 {@code Clearing ModLoader} 必须 Ctrl-C。
+     * 原因是 JVM 要等全部<b>非守护</b>线程结束，而 daemon watchdog 既不阻止退出、也管不到
+     * FML/SDL 遗留的非 daemon 线程。
+     *
+     * <p>因此本方法自带强杀：先立即返回应答（halt 会切断 socket，不等应答写完调用方只会
+     * 看到「连接断开」），再由 daemon 线程延迟 {@value #QUIT_DELAY_MS}ms 调
+     * {@code Runtime.halt(0)}。halt 不跑 shutdown hook、立即终止进程，等价 1.21.1
+     * {@code destroy()} 末尾的 {@code System.exit(0)}。实测该组合能让 runClient 自行
+     * 退出（{@code BUILD SUCCESSFUL} + 退出码 0，无残留进程）。
+     *
+     * <p>不再切 render thread（{@code mc().execute}）：halt 会终止整个 JVM，切线程没有意义，
+     * 反而可能在任务队列里排不上队。
      */
     private static final long QUIT_DELAY_MS = 500;
 
@@ -940,14 +990,8 @@ public final class ClientPlayerController {
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
-            mc.execute(() -> {
-                try {
-                    mc.destroy();
-                } finally {
-                    // destroy 在异常路径下可能不退出，兜底保证进程终止
-                    Runtime.getRuntime().halt(0);
-                }
-            });
+            McClientRpc.LOGGER.info("[RPC] halt(0) — 客户端进程即将终止");
+            Runtime.getRuntime().halt(0);
         }, "mc-client-rpc-quit");
         t.setDaemon(true);
         t.start();
@@ -963,7 +1007,7 @@ public final class ClientPlayerController {
         m.put("x", round1(p.getX()));
         m.put("y", round1(p.getY()));
         m.put("z", round1(p.getZ()));
-        m.put("dimension", p.level().dimension().location().toString());
+        m.put("dimension", p.level().dimension().identifier().toString());
         m.put("health", p.getHealth());
         m.put("maxHealth", p.getMaxHealth());
         return m;
@@ -978,7 +1022,7 @@ public final class ClientPlayerController {
         m.put("x", round1(p.getX()));
         m.put("y", round1(p.getY()));
         m.put("z", round1(p.getZ()));
-        m.put("hitResult", mc.hitResult == null ? null : mc.hitResult.getType().toString());
+        m.put("hitResult", mc().hitResult == null ? null : mc().hitResult.getType().toString());
         m.put("onGround", p.onGround());
         m.put("dead", p.isDeadOrDying());
         return m;
@@ -1079,9 +1123,10 @@ public final class ClientPlayerController {
     private Object tradeTake() {
         LocalPlayer p = requirePlayer();
         var mm = requireMerchantMenu();
-        mc.gameMode.handleInventoryMouseClick(
+        // 26.3：handleInventoryMouseClick → handleContainerInput，ClickType → ContainerInput
+        mc().gameMode.handleContainerInput(
                 mm.containerId, 2, 0,
-                net.minecraft.world.inventory.ClickType.QUICK_MOVE, p);
+                net.minecraft.world.inventory.ContainerInput.QUICK_MOVE, p);
         return tradeStatus(mm);
     }
 
@@ -1133,7 +1178,7 @@ public final class ClientPlayerController {
     }
 
     private String itemName(net.minecraft.world.item.ItemStack st) {
-        return st.isEmpty() ? "" : st.getItem().builtInRegistryHolder().key().location().toString();
+        return st.isEmpty() ? "" : st.getItem().builtInRegistryHolder().key().identifier().toString();
     }
 
     private java.util.Map<String, Object> describeMenuSlot(
@@ -1148,7 +1193,7 @@ public final class ClientPlayerController {
     /**
      * 关闭交易界面。必须走 {@code player.closeContainer()}：它发
      * ServerboundContainerClosePacket（服务端 MerchantMenu.removed 才会 setTradingPlayer(null)）
-     * 再本地 setScreen(null)。裸 mc.setScreen(null) 只触发屏幕 removed()、不发包，
+     * 再本地 setScreen(null)。裸 mc().setScreen(null) 只触发屏幕 removed()、不发包，
      * 会让服务端一直以为玩家在交易，导致之后右键重开被「已在交易」门控挡下。
      */
     private String tradeClose() {
@@ -1187,7 +1232,7 @@ public final class ClientPlayerController {
     /**
      * 攻击最近的指定类型生物 —— 真实输入路径。
      *
-     * <p>先把视角对准目标，再调 {@code mc.gameMode.attack(player, entity)}
+     * <p>先把视角对准目标，再调 {@code mc().gameMode.attack(player, entity)}
      * 走真实攻击管线（发 ServerboundInteractPacket 攻击包），并挥臂。
      * 这正是真人点击鼠标左键的效果，区别于服务端伪造伤害来源。
      *
@@ -1217,7 +1262,7 @@ public final class ClientPlayerController {
      * player.attack（当场解析目标）与攻击会话（早已锁定目标）共用此路径。
      */
     private void performAttackOn(LocalPlayer p, Entity target, CompletableFuture<Object> future) {
-        if (mc.gameMode == null) {
+        if (mc().gameMode == null) {
             future.completeExceptionally(new RpcException(
                     RpcErrorCodes.NOT_READY, "gameMode 未就绪（不在多人游戏？）"));
             return;
@@ -1235,8 +1280,8 @@ public final class ClientPlayerController {
         float hpBefore = living ? ((net.minecraft.world.entity.LivingEntity) target).getHealth() : 0f;
         // 真实攻击：视角对准 → 客户端攻击管线发包 → 挥臂（真人左键路径）
         aimAt(p, target);
-        mc.gameMode.attack(p, target);
-        p.swing(InteractionHand.MAIN_HAND);
+        mc().gameMode.attack(p, target);
+        p.swing(InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
         // 不同帧读血判定：登记延迟命中，结果由 tick() 在同步后组装完成
         pendingHits.add(new PendingHit(target, hpBefore, future, HIT_CHECK_DELAY_TICKS));
     }
@@ -1247,7 +1292,7 @@ public final class ClientPlayerController {
         java.util.Map<String, Object> m = new LinkedHashMap<>();
         m.put("target", entityTypeId(target));
         m.put("distance", round1(dist));
-        m.put("reach", round1(mc.player.entityInteractionRange()));
+        m.put("reach", round1(mc().player.entityInteractionRange()));
         m.put("hpBefore", hpBefore);
         m.put("hpAfter", hpAfter);
         m.put("hit", hpAfter < hpBefore);
@@ -1268,7 +1313,7 @@ public final class ClientPlayerController {
                     java.util.Map.of("target", typeKey, "radius", 32)));
             return;
         }
-        if (mc.gameMode == null) {
+        if (mc().gameMode == null) {
             future.completeExceptionally(new RpcException(
                     RpcErrorCodes.NOT_READY, "gameMode 未就绪（不在多人游戏？）"));
             return;
@@ -1283,10 +1328,15 @@ public final class ClientPlayerController {
         }
         // 真实右键路径：与真人右键同一调用 —— MultiPlayerGameMode.interact
         // 发 ServerboundInteractPacket(INTERACT, MAIN_HAND)，并做客户端预测。
+        // 26.3 的 interact 多了 EntityHitResult 参数（原版从 raycast 结果里拿，
+        // 这里按玩家视线到目标眼睛构造一个，等价真人瞄准命中）。
         aimAt(p, target);
+        net.minecraft.world.phys.EntityHitResult hitResult = new net.minecraft.world.phys.EntityHitResult(
+                target, new net.minecraft.world.phys.Vec3(
+                        target.getX(), target.getY() + target.getEyeHeight() * 0.5, target.getZ()));
         net.minecraft.world.InteractionResult result =
-                mc.gameMode.interact(p, target, InteractionHand.MAIN_HAND);
-        p.swing(InteractionHand.MAIN_HAND);
+                mc().gameMode.interact(p, target, hitResult, InteractionHand.MAIN_HAND);
+        p.swing(InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
 
         java.util.Map<String, Object> m = new LinkedHashMap<>();
         m.put("target", entityTypeId(target));
@@ -1306,13 +1356,13 @@ public final class ClientPlayerController {
     }
 
     /**
-     * 右键床尝试睡觉。走真实 {@code mc.gameMode.useItemOn}（发 ServerboundUseItemOnPacket），
+     * 右键床尝试睡觉。走真实 {@code mc().gameMode.useItemOn}（发 ServerboundUseItemOnPacket），
      * 与真人右键床同路径。要求：夜晚、床在触及范围内、附近无敌对生物（BedBlock 校验
      * 10 格内 Enemy）。是否成功/过夜由调用方据服务端时间/睡眠状态轮询。
      */
     private java.util.Map<String, Object> useBed(int x, int y, int z) {
         LocalPlayer p = requirePlayer();
-        if (mc.gameMode == null) {
+        if (mc().gameMode == null) {
             throw new RpcException(RpcErrorCodes.NOT_READY, "gameMode 未就绪（不在多人游戏？）");
         }
         net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(x, y, z);
@@ -1332,8 +1382,8 @@ public final class ClientPlayerController {
         net.minecraft.world.phys.BlockHitResult hit = new net.minecraft.world.phys.BlockHitResult(
                 hitVec, net.minecraft.core.Direction.UP, pos, false);
         net.minecraft.world.InteractionResult result =
-                mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, hit);
-        p.swing(InteractionHand.MAIN_HAND);
+                mc().gameMode.useItemOn(p, InteractionHand.MAIN_HAND, hit);
+        p.swing(InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
         java.util.Map<String, Object> m = new LinkedHashMap<>();
         m.put("bed", x + " " + y + " " + z);
         m.put("distance", round1(dist));
@@ -1353,7 +1403,7 @@ public final class ClientPlayerController {
      */
     private java.util.Map<String, Object> placeBlock(int x, int y, int z, String faceName, boolean sneak) {
         LocalPlayer p = requirePlayer();
-        if (mc.gameMode == null) {
+        if (mc().gameMode == null) {
             throw new RpcException(RpcErrorCodes.NOT_READY, "gameMode 未就绪（不在多人游戏？）");
         }
         net.minecraft.core.Direction face;
@@ -1391,8 +1441,8 @@ public final class ClientPlayerController {
             net.minecraft.world.phys.BlockHitResult hit = new net.minecraft.world.phys.BlockHitResult(
                     fv, face, clicked, false);
             net.minecraft.world.InteractionResult result =
-                    mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, hit);
-            p.swing(InteractionHand.MAIN_HAND);
+                    mc().gameMode.useItemOn(p, InteractionHand.MAIN_HAND, hit);
+            p.swing(InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
             net.minecraft.core.BlockPos placed = clicked.relative(face);
             java.util.Map<String, Object> m = new LinkedHashMap<>();
             m.put("clicked", x + " " + y + " " + z);
@@ -1512,7 +1562,7 @@ public final class ClientPlayerController {
     }
 
     private LocalPlayer requirePlayer() {
-        LocalPlayer p = mc.player;
+        LocalPlayer p = mc().player;
         if (p == null) {
             throw new RpcException(RpcErrorCodes.NOT_READY, "玩家未进入世界");
         }

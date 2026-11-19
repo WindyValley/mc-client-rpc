@@ -1,7 +1,3 @@
-plugins {
-    id "com.github.johnrengelman.shadow" version "8.1.1"
-}
-
 architectury {
     platformSetupLoomIde()
     fabric()
@@ -18,21 +14,26 @@ loom {
     }
 }
 
-configurations {
-    common { canBeResolved = true }
-    shadowCommon { canBeResolved = true }
-    compileClasspath.extendsFrom common
-    runtimeClasspath.extendsFrom common
-    developmentFabric.extendsFrom common
+dependencies {
+    // 26.x unobfuscated：无 modImplementation/modApi，也无 remapJar。
+    implementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
+    api "net.fabricmc.fabric-api:fabric-api:${rootProject.fabric_api_version}"
+    api "dev.architectury:architectury-fabric:${rootProject.architectury_api_version}"
+
+    // 26.x no-remap 下没有 remapJar，architectury 的 common/shadowCommon 那套
+    // remap 配置已无意义，改用普通项目依赖。
+    // 原因同 neoforge/build.gradle：common 的 class 若走普通 classpath（AppClassLoader），
+    // 会与游戏（TransformingClassLoader）形成两份 Minecraft 类，getInstance() 恒为 null。
+    // 正解是把 common 源码并入本模块 sourceSet。
+    compileOnly project(":common")
 }
 
-dependencies {
-    modImplementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
-    modApi "net.fabricmc.fabric-api:fabric-api:${rootProject.fabric_api_version}"
-    modApi "dev.architectury:architectury-fabric:${rootProject.architectury_api_version}"
-
-    common(project(path: ":common", configuration: "namedElements")) { transitive false }
-    shadowCommon(project(path: ":common", configuration: "transformProductionFabric")) { transitive false }
+sourceSets {
+    main {
+        java {
+            srcDir project(":common").file("src/main/java")
+        }
+    }
 }
 
 processResources {
@@ -42,13 +43,6 @@ processResources {
     }
 }
 
-shadowJar {
-    configurations = [project.configurations.shadowCommon]
-    archiveClassifier = "dev-shadow"
-}
-
-remapJar {
-    inputFile.set shadowJar.archiveFile
-    dependsOn shadowJar
-    archiveClassifier = null
-}
+// no-remap 模式下 jar 就是交付产物，把 common 的 class 直接并进来。
+// common 的源码已并入本模块 sourceSet，class 由本模块自己产出，
+// 无需再额外 from(common.output)（那会造成重复条目）。
