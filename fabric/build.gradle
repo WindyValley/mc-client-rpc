@@ -10,6 +10,13 @@ loom {
             programArgs "--username", "Dev"
             programArgs "--width", "854"
             programArgs "--height", "480"
+            // 26.3 支持启动参数覆盖渲染后端，语义与 neoforge/build.gradle 相同：
+            // 本机 OpenGL 后端会卡在 GlStateManager.clearGlErrors 的
+            // while (glGetError() != 0) {} 死循环里，Render thread 永不返回。
+            def gfx = project.findProperty("gfxBackend")
+            if (gfx != null) {
+                programArgs "--graphicsBackend", gfx.toString()
+            }
         }
     }
 }

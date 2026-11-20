@@ -100,12 +100,9 @@ def main():
         print("[FAIL] 没有报价，无法验证成交")
         return 1
 
-    ok, v = call("trade.select", {"index": 0}, timeout=20)
-    record("trade.select 选择第 0 项", ok, str(v)[:80])
-    uses_before = offer_uses(offers, 0)
-    print(f"[info] 成交前 uses={uses_before}")
-
-    # 关键前置：背包里必须有报价要求的货币物品，否则点击结果槽是空操作，
+    # 关键前置：必须先补足货币物品，**再**调 trade.select。
+    # trade.select 内部的 tryMoveItems(index) 会在调用那一刻把货币挪进货币槽；
+    # 若那时背包里没有货币，货币槽就是空的，之后 take 点击结果槽是空操作、
     # uses 不会增长（实测表现为 take 正常返回但 uses 恒为 0）。
     first = next((o for o in offers if o.get("index") == 0), None) or {}
     cost_a = str(first.get("costA") or "")
@@ -116,9 +113,14 @@ def main():
         call("player.command", {"cmd": f"give Dev {cost_a} {cost_a_count * 4}"})
     if cost_b and cost_b_count:
         call("player.command", {"cmd": f"give Dev {cost_b} {cost_b_count * 4}"})
-    time.sleep(1)
-    print(f"[info] 已补足货币物品: {cost_a}×{cost_a_count * 4}"
+    time.sleep(1.5)
+    print(f"[info] 已补足货币: {cost_a}×{cost_a_count * 4}"
           + (f", {cost_b}×{cost_b_count * 4}" if cost_b else ""))
+
+    ok, v = call("trade.select", {"index": 0}, timeout=20)
+    record("trade.select 选择第 0 项", ok, str(v)[:80])
+    uses_before = offer_uses(offers, 0)
+    print(f"[info] 成交前 uses={uses_before}")
 
     ok, v = call("trade.take", timeout=30)
     record("trade.take 执行", ok, str(v)[:100])
