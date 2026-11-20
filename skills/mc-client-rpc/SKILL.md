@@ -70,7 +70,9 @@ rpc("player.pos")
 - **换本工具的 jar 顺序**：运行中的客户端锁住已加载 jar（Windows 文件锁），直接覆盖失败。顺序 = 构建 → `client.quit` 正常退出 → 覆盖 jar → 重拉。common 改动要 `:neoforge:build` 和 `:fabric:build` 各一次。
   - NeoForge 客户端：jar 复制到客户端 `mods/` 目录；
   - Fabric `:fabric:runClient`：从 loom classpath 加载，**不复制 jar**，跑的永远是最后一次构建——先重建再下结论，别把「忘重建」误判成平台差异。
-- **停客户端优先 `client.quit`**（干净退出、进程自行结束、不动存档）。仅 RPC 不可达才兜底：`netstat -ano` 找 25586 LISTENING 的 PID（subprocess 读输出用 `encoding="gbk"`），脚本里 `os.kill(pid, SIGTERM)`，别在交互式 shell 手 taskkill（MSYS 转换 `//PID` 无效还触发审批弹窗）。
+- **停客户端优先 `client.quit`**（干净退出、进程自行结束、不动存档）。仅 RPC 不可达才兜底：`netstat -ano` 找 25586 LISTENING 的 PID（subprocess 读输出用 `encoding="gbk"`），然后 `subprocess.run(["taskkill", "/PID", pid, "/T", "/F"])`——list 形式从 python 调能稳定拿到 returncode。
+  - **别用 `os.kill(pid, SIGTERM)` 当兜底**：Windows 上对 java 进程安静失败（进程不死），外层 `except: pass` 会把失败吞成「已杀」。判「真死了」看 `poll()` / 端口是否释放，不看有没有抛异常。
+  - 也别在交互式 shell 手敲 taskkill：MSYS 会改写 `//PID` 这类参数，时灵时不灵还触发审批弹窗。
 - 每轮真机测完立即关客户端，别空放吃资源；即使紧接下一轮也先关、用 launch_and_connect 重拉（约 1 分钟）。
 
 ## 缺原语就加，别绕路
@@ -147,7 +149,7 @@ public void tick() {
 
 ## 加原语的实现纪律（详见 `docs/thread-model.md`）：
 
-- MC 客户端状态只能在 render thread 访问；网络线程的请求经任务队列切到 `ClientTickEvent.CLIENT_POST` 执行。
+- MC 客户端状态只能在 render thread 访问；网络线程的请求经任务队列切到**渲染帧回调**执行（26.x 用 `RenderFrameEvent.Post` / Fabric `HudElementRegistry`，不用 `CLIENT_POST`，见上方坑 2）。
 - **绝不在 render thread 上 `future.get()` 阻塞等死锁**。跨多帧高级指令（attackNearest）：render thread 上只做「瞬间设目标」立即返回，后续 tick 驱动寻路/攻击，RPC 线程在外侧等 future。
 - moveTarget 到达门槛要比 attackTarget 触发门槛留缓冲（如 reach-0.5 vs reach-0.2），否则刚到就停、永远触发不了攻击。
 
@@ -162,7 +164,9 @@ RPC 方法分两类，先做这个二分，一次就能定位故障域：
 
 1. 调 `methods.list`。**秒回（0.0x s）说明协议层、socket、分发器、方法注册都正常**，故障在 render thread 侧。
 2. 调任一队列方法。**恰好卡在它声明的 timeout 值**（如 `client.status` 恒为 3.00s、两次完全一致）→ 这不是「慢」，是**队列从没被消费**。真正卡顿会是不规则耗时，不会是整齐的 timeout 值。
-3. 判 render thread 还在不在 tick：隔 8s 读两次客户端的 `logs/debug.log` **字节大小**（不是行数），不增长 = 渲染循环没产出；同时查 CPU 增量 `(Get-Process -Id <pid>).CPU` 两次差值——**CPU 在涨而日志不涨 = 进程活着但没在 tick，不是死锁**。
+3. 判 render thread 状态**用 `jstack <pid>` 看 Render thread 的栈**：停在 `FramerateLimiter.limitDisplayFPS` = 健康（正常限帧等待，不是卡死）；卡在 `GlStateManager.clearGlErrors` 的 `glGetError` 循环 = GL 后端死循环。
+   - **不要用「日志字节数不增长」判断渲染是否在跑**：标题屏稳定后本来就不写日志，这条判据会假红（曾据此误判渲染停摆，白绕一圈）。
+4. render thread 健康但队列仍不消费 → **按顺序查下面两个 26.x 坑**：类副本（坑 1）→ 事件通道（坑 2）。两者的症状都是「渲染正常 + 所有队列方法精确超时」，先查这两条再怀疑别的。
 
 **机制（26.3 字节码实证；1.21.1 同构，不是 26.x 引入的）**：
 
@@ -176,7 +180,12 @@ if (gameLoadFinished) ClientHooks.fireClientTickPost();   // → ClientTickEvent
 
 **`ticksToDo <= 0` 时 `tick()` 一次都不跑，`CLIENT_POST` 不派发，任务队列永远不消费。**
 
-**首要怀疑窗口状态，不是代码**：`options.txt` 里 `pauseOnLostFocus:true` 时，窗口切后台会让帧间隔累积不足 1 tick，`ticksToDo` 可恒为 0。**先在窗口前台重测**再怀疑代码——事件订阅日志里能看到 `Subscribing ... ClientTickEvent$Post to the game event bus`，说明订阅链路本身是好的，别去改事件架构。
+**`ticksToDo` 只是最外层门控，26.x 上常见根因是下面两个坑**（都表现为「渲染正常 + 队列精确超时」，别停在窗口/失焦这类浅层解释上）：
+
+- **坑 1（common 用 `implementation`）** → `Minecraft.getInstance()` 每帧返 null。判据：打印 `System.identityHashCode(Minecraft.class)` 及其 classloader，与游戏侧不一致即中招。
+- **坑 2（驱动挂在 `CLIENT_POST`）** → 事件根本不派发。判据：在每帧入口打一次日志，从不出现即中招；改挂渲染帧事件。
+
+窗口失焦（`pauseOnLostFocus:true`）确实也能让 `ticksToDo` 为 0，但它只是**次要**嫌疑。事件订阅日志里出现 `Subscribing ... ClientTickEvent$Post to the game event bus` 只证明**订阅注册成功**，不证明事件被派发——别拿它排除坑 2。
 
 诊断脚本：`scripts/probe_rpc_tick.py`（一次跑完上面三步：协议层耗时 / 日志增长 / 队列方法耗时）。
 

@@ -66,6 +66,8 @@ Goal 系生物受击后的同族通知半径 = 其 `FOLLOW_RANGE`（僵尸 35、
 - **Brigadier 收命名空间 id 用 `ResourceLocationArgument.id()`，不能用 `StringArgumentType.word()`**：word() 的无引号合法字符是 `[0-9A-Za-z_.+-]`，不含冒号，读到 `minecraft:zombie` 的冒号就断词，整条命令解析失败、静默不执行。注册成功但真机才暴露。
 - **跨 loader 脚本玩家一律用 `@s`**：NeoForge dev 玩家名可能是 `Dev`，Fabric loom 是 `Player###`。写死用户名在另一平台全部静默失败（命令报错被吞），连锁导致站位漂移、没吃到效果死亡、后续阶段全污染。用客户端 RPC 以玩家身份发命令时 `@s` 就是自己，跨 loader 通用。
 - **清空手必须 `item replace entity @s weapon.mainhand with air`**：写空列表 `[]` 回显成功但实际不清空，空手门控类用例假失败。offhand 同理，清完用 `data get entity … SelectedItem` 旁证。
+- **判方块是否为某方块用 `execute if block <x> <y> <z> <block>`**：RCON 回显就是明确的 `Test passed` / `Test failed`，是有效判据。两个错误做法：`data get block` 只能读方块实体，普通方块报 "The target block is not a block entity"；`execute if block ... run say X` 的 say 输出**不会回传到 RCON**（客户端聊天才有），用字符串包含必然恒假。
+- **`data get entity ... Health` 的返回值带单位后缀 `19.0f`**：脚本解析要 `float(tail.rstrip("fF"))`，直接 `float("19.0f")` 抛 ValueError，会被兜底分支误判成「没掉血」。
 - **`data get` 报错语义**：`@e[…]` 无 limit 匹配多个报 "Only one entity is allowed"（是多不是零）；"Found no elements matching Pose" 是该实体 NBT 无此字段（监守者无 Pose）不是没实体。一律 `limit=1`，实体在不在用 `execute if entity` 判。监守者等的状态读 Brain memories（is_emerging 等）不读 Pose。block 实体字段读完整 NBT 后本地正则，子路径读法不稳。
 - **效果给实体用 `effect give` 命令**，不要内联 ActiveEffects NBT。
 - **moveToward 的参数是实体选择器不是坐标串**，传 "x y z" 报无此实体；玩家定位/撤退用 RCON tp（铺好地板），接近攻击用 attackNearest。
@@ -107,6 +109,14 @@ finally:
 - **探针只用于读状态和二分定位，不替代真实输入**：右键等交互必须走 `player.interact`，不能探针直调 openMenu 代替。
 
 ## 交易 GUI 测试（村民/自定义商人）
+
+**开屏前的三个前置条件**（缺任一条，`player.interact` 会返回 `Success` 但交易屏永不开，看起来像 RPC 坏了）：
+
+- **村民必须有职业**：无职业村民 `getOffers()` 为空，`Villager.mobInteract` 直接 `return InteractionResult.CONSUME`（源码 `Villager.java:254-263`），不 `startTrading`。`/summon` 召唤的村民默认无职业，必须带 `VillagerData:{profession:"minecraft:farmer",level:2,type:"minecraft:plains"}` 之类。
+- **玩家必须生存模式**：创造模式下原版不走开交易屏路径。测试前 `gamemode survival`。
+- **`player.interact` 的 `autoClose` 默认 true**：交互成功后立即关屏，紧接着读 `trade.status` 只会拿到 `containerMenu=InventoryMenu`（-32001）。要读交易菜单必须显式传 `autoClose=false`。
+
+**成交判据看 `uses` 增长，不看返回文案**：`trade.take` 回显成功不代表成交；读 `trade.status` 对比同一 offer 的 `uses` 前后值（服务端权威），或看 `outOfStock` 翻转。背包数量变化也能作旁证，但受货币槽残量影响（见下条）。
 
 - 关交易窗必须发包：`trade.close`/`player.interact(autoClose=true)` 内部走 `player.closeContainer()`（发 ServerboundContainerClosePacket）。裸 `mc.setScreen(null)` 只做本地清理不发包，服务端菜单不 removed、`tradingPlayer` 一直非空，下一次右键被「已在交易」门控挡下（第一次能开、关后再也开不了、无异常日志即此坑）。
 - **成交价读报价的 cost 字段，别读被填满 64 的货币槽**：客户端选报价时会把货币槽尽量填满一整组 64，服务端只按真实报价 shrink，多放的关窗退回。测试顺序：interact 开窗 → RCON give 货币 → select → take（备手方式按被测门控来）；重开前双手 `… with air` 清空（offhand 也会被退到）。
