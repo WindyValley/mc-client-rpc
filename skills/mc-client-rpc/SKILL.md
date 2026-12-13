@@ -145,13 +145,19 @@ public void tick() {
 
 ### 附带坑：本机 OpenGL 后端卡死
 
-26.3 的 `GlStateManager.clearGlErrors()` 是 `while (GL33C.glGetError() != 0) {}`。本机 GPU 驱动持续报 GL 错误时，Render thread 会永久卡在该循环，`Minecraft.tick()` 与渲染帧事件全停（jstack 可见 `RUNNABLE` 且 cpu 时间暴涨）。绕法：`--graphicsBackend=vulkan`。已验证 `neoforge/build.gradle` 里的 `-PgfxBackend=vulkan` 开关有效。
+26.3 的 `GlStateManager.clearGlErrors()` 是 `while (GL33C.glGetError() != 0) {}`。本机 GPU 驱动持续报 GL 错误时，Render thread 会永久卡在该循环，`Minecraft.tick()` 与渲染帧事件全停（jstack 可见 `RUNNABLE` 且 cpu 时间暴涨）。绕法：`--graphicsBackend=vulkan`（原版启动参数，双端通用）。**两端 build.gradle 都要加 `-PgfxBackend` 开关**：读 `project.findProperty("gfxBackend")`，非空就 `programArgs "--graphicsBackend", gfx`；只给 neoforge 加会让 Fabric 端继续卡在 GL 循环、误判为平台差异。
 
 ## 加原语的实现纪律（详见 `docs/thread-model.md`）：
 
 - MC 客户端状态只能在 render thread 访问；网络线程的请求经任务队列切到**渲染帧回调**执行（26.x 用 `RenderFrameEvent.Post` / Fabric `HudElementRegistry`，不用 `CLIENT_POST`，见上方坑 2）。
 - **绝不在 render thread 上 `future.get()` 阻塞等死锁**。跨多帧高级指令（attackNearest）：render thread 上只做「瞬间设目标」立即返回，后续 tick 驱动寻路/攻击，RPC 线程在外侧等 future。
 - moveTarget 到达门槛要比 attackTarget 触发门槛留缓冲（如 reach-0.5 vs reach-0.2），否则刚到就停、永远触发不了攻击。
+
+## `trade.select` 的隐含动作（决定调用顺序）
+
+`trade.select(index)` 内部是 `setSelectionHint(index)` + **`tryMoveItems(index)`** + 发 `ServerboundSelectTradePacket`——**货币是在 select 那一刻从背包搬进货币槽的**。所以货币必须先到背包再 select；反过来做，`trade.take` 点的是空产物槽，`uses` 恒 0 却全程无报错。
+
+交易 GUI 的三条前置（有职业、生存模式、`autoClose`）与成交判据（`uses` 增长、`player.state` 无背包字段）属验证方法论，见 `mc-real-device-testing` 的「交易 GUI 测试」一节，不在此重复。
 
 ## 任务队列没被消费时的诊断顺序（精确超时 = 没 tick）
 
